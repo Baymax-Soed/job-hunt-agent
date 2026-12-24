@@ -8,19 +8,28 @@
 #   AGENT_ARGS="..."            extra flags for the agent CLI (permissions). See schedule/README.md
 #   DRY_RUN=1                   print the command instead of running it
 #
+# Exit codes: 0 ok | 1 another run in progress | 2 bad setup | 3 protected files changed
+#             4 could not take the integrity baseline | anything else = the agent's own failure code
+#
 # Safety model (details in schedule/README.md):
-#  * Trusted copy: this script and the prompt are copied to a private temp
-#    directory first, and everything after that runs from the copy, so an agent that edits
-#    the repo's scripts cannot change what runs next.
-#  * Every file outside the agent's working set is hashed before and after; any change fails the run.
+#  * Trusted copy: this script and the prompt are copied to a private temp directory first, and
+#    everything after that runs from the copy, so an agent that edits the repo's scripts cannot
+#    change what runs next.
+#  * The live log is written inside that private directory, not in the repo, and is copied to
+#    schedule/logs/ only at the end (and only if that folder was not swapped for a symlink).
+#  * Every line the agent prints is prefixed "[agent] ", so only this script can produce a bare
+#    OK / WARNING / FAILED verdict line.
+#  * Every file outside the agent's working set is hashed before and after; any difference, or
+#    any failure to take the snapshot, fails the run.
 #  * The result is reported as fixed text plus runner-computed counts, never raw agent output.
 set -euo pipefail
 
 if [ -z "${JH_TRUSTED:-}" ] && [ "${DRY_RUN:-0}" != "1" ]; then
   REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   TMPD="$(mktemp -d)"
-  cp "$REPO/schedule/run-pipeline.sh"                     "$TMPD/run.sh"
-  cp "$REPO/schedule/prompt.md"                           "$TMPD/prompt.md"
+  cp "$REPO/schedule/run-pipeline.sh" "$TMPD/run.sh"
+  cp "$REPO/schedule/prompt.md"       "$TMPD/prompt.md"
+  mkdir -m 700 "$TMPD/w"                       # private, writable scratch for the live log
   chmod 500 "$TMPD/run.sh"; chmod 400 "$TMPD/prompt.md"; chmod 500 "$TMPD"
   JH_TRUSTED=1 JH_REPO="$REPO" JH_TMP="$TMPD" exec bash "$TMPD/run.sh" "$@"
 fi
@@ -31,9 +40,6 @@ MODE="${MODE---backlog-only}"
 LOG_DIR="schedule/logs"
 LOCK="schedule/.lock"
 if [ -n "${JH_TMP:-}" ]; then PROMPT_FILE="$JH_TMP/prompt.md"; else PROMPT_FILE="schedule/prompt.md"; fi
-mkdir -p "$LOG_DIR"
-LOG="$LOG_DIR/$(date +%Y%m%d-%H%M%S).log"
-report() { echo "$*" | tee -a "$LOG"; }   # one-line result for cron mail / launchd log
 
 PROMPT="$(sed "s|{MODE}|${MODE}|" "$PROMPT_FILE")"
 
@@ -49,46 +55,72 @@ esac
 if [ "${DRY_RUN:-0}" = "1" ]; then
   printf 'Would run:'; printf ' %q' "${CMD[@]}"; echo; exit 0
 fi
+[ -n "${JH_TMP:-}" ] || { echo "Start this via schedule/run-pipeline.sh; it relaunches itself from a private copy." >&2; exit 2; }
+
+LIVE="$JH_TMP/w/run.log"; : > "$LIVE"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/$(date +%Y%m%d-%H%M%S).log"
+emit() { printf '%s\n' "$*" | tee -a "$LIVE"; }          # runner line: stdout + live log
+persist_log() {                                             # copy the live log into the repo, safely
+  if [ -L "$LOG_DIR" ] || [ -L "$LOG" ]; then
+    echo "schedule/logs was replaced by a symlink; not writing there. Live log: $LIVE" >&2
+  else
+    cat "$LIVE" > "$LOG" 2>/dev/null || true
+  fi
+}
 
 # Hash every file the agent must NOT change. Walks the whole repo (so NEW files are caught too)
 # except the agent's working set. python -I = isolated mode: ignores env vars and the current
 # directory, so planted modules cannot hijack it. Details:
 #  * Symlinks (file or directory) are recorded as "symlink:<sha of target>" and never followed.
-#    This check runs BEFORE the working-set exclusions, so a working-set path replaced by a
-#    symlink is also caught.
-#  * Unreadable files are recorded as "unreadable". Any difference between BEFORE and AFTER fails.
-#  * In .git only the parts that can run code or change behaviour are hashed: config,
-#    config.worktree, hooks/ and info/. Objects, index, logs and refs are ignored.
+#    This runs BEFORE the working-set exclusions, so a working-set path replaced by a symlink
+#    is caught too.
+#  * Unreadable files are recorded as "unreadable". Directories are recorded with their mode.
+#  * A directory that cannot be listed makes the snapshot FAIL (the run then fails closed).
+#  * .git is hashed except for plain data that changes during normal use (objects/, refs/,
+#    logs/, index, HEAD and similar), so hooks, config, commondir, modules/ etc. are covered.
+#  * Any difference between BEFORE and AFTER fails the run.
 snapshot() {
   python3 -I - <<'PY'
 import hashlib, os
 sep = os.sep
 writable_files = {"index.md", "gaps.md", "backlog.md", ".agents/skills/job-hunt/state.md"}
-writable_dirs = ("companies/", "schedule/logs/", "schedule/.lock/")
-git_keep_files = {".git/config", ".git/config.worktree"}
-git_keep_dirs = (".git/hooks/", ".git/info/")
+writable_paths = {"companies", "schedule/logs", "schedule/.lock"}
+writable_prefixes = tuple(p + "/" for p in writable_paths)
+git_data_dirs = {"objects", "refs", "logs"}
+git_data_files = {"index", "HEAD", "ORIG_HEAD", "FETCH_HEAD", "COMMIT_EDITMSG", "packed-refs", "AUTO_MERGE", "MERGE_HEAD", "MERGE_MSG", "index.lock"}
 out = []
 def rel(d, n):
     return os.path.relpath(os.path.join(d, n), ".").replace(sep, "/")
-for d, dirs, fs in os.walk("."):
+def is_writable(p):
+    return p in writable_files or p in writable_paths or p.startswith(writable_prefixes)
+def onerror(e):
+    raise e                                   # fail closed: an unlistable directory aborts the snapshot
+for d, dirs, fs in os.walk(".", onerror=onerror):
+    in_git = d == "./.git" or d.startswith("./.git/")
     for n in dirs + fs:
-        p = rel(d, n)
-        if os.path.islink(os.path.join(d, n)):
-            t = os.readlink(os.path.join(d, n))
-            out.append("symlink:" + hashlib.sha256(t.encode("utf-8", "surrogateescape")).hexdigest() + "  " + p)
-    if d == "./.git":
-        dirs[:] = [x for x in dirs if x in ("hooks", "info")]   # skip objects/, refs/, logs/ ...
+        full = os.path.join(d, n)
+        if os.path.islink(full):
+            t = os.readlink(full)
+            out.append("symlink:" + hashlib.sha256(t.encode("utf-8", "surrogateescape")).hexdigest() + "  " + rel(d, n))
+    if in_git:
+        dirs[:] = [x for x in dirs if x not in git_data_dirs]
+    else:
+        for n in dirs:
+            full = os.path.join(d, n); p = rel(d, n)
+            if not os.path.islink(full) and not is_writable(p) and p != ".git":
+                out.append("dir:%o  %s" % (os.lstat(full).st_mode & 0o7777, p))
     for n in fs:
-        p = rel(d, n)
-        if os.path.islink(os.path.join(d, n)):
+        full = os.path.join(d, n); p = rel(d, n)
+        if os.path.islink(full) or n == ".DS_Store":
             continue
-        if n == ".DS_Store" or p in writable_files or p.startswith(writable_dirs):
-            continue
-        if p == ".git" or p.startswith(".git/"):
-            if not (p in git_keep_files or p.startswith(git_keep_dirs) or p == ".git"):
+        if in_git:
+            if n in git_data_files:
                 continue
+        elif is_writable(p):
+            continue
         try:
-            with open(p, "rb") as f:
+            with open(full, "rb") as f:
                 out.append(hashlib.sha256(f.read()).hexdigest() + "  " + p)
         except OSError:
             out.append("unreadable  " + p)
@@ -117,43 +149,42 @@ PY
 
 # Prevent overlapping runs (mkdir is atomic)
 if ! mkdir "$LOCK" 2>/dev/null; then
-  echo "Another run is in progress ($LOCK exists). Exiting." | tee -a "$LOG" >&2
+  echo "Another run is in progress ($LOCK exists). Exiting." >&2
   exit 1
 fi
-trap 'rmdir "$LOCK"' EXIT
+trap 'persist_log; rmdir "$LOCK"' EXIT
 
 if ! BEFORE="$(snapshot)"; then
-  echo "Could not take the integrity baseline; refusing to run the agent." | tee -a "$LOG" >&2
+  emit "FAILED: could not take the integrity baseline; the agent was not started."
   exit 4
 fi
 CBEFORE="$(company_files)"
-echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] start AGENT=$AGENT MODE='${MODE}'" | tee -a "$LOG"
+emit "[runner] $(date +%Y-%m-%dT%H:%M:%S%z) start AGENT=$AGENT MODE='${MODE}'"
 set +e
-"${CMD[@]}" 2>&1 | tee -a "$LOG"
+# Every agent line is prefixed so it can never look like a runner verdict.
+"${CMD[@]}" 2>&1 | awk '{ print "[agent] " $0; fflush() }' | tee -a "$LIVE"
 RC=${PIPESTATUS[0]}
 set -e
-echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] agent exit=$RC" | tee -a "$LOG"
+emit "[runner] $(date +%Y-%m-%dT%H:%M:%S%z) agent exit=$RC"
 
 # Integrity comes FIRST, before anything else can fail. Any failure to snapshot, or any
 # difference at all between BEFORE and AFTER, is an integrity failure.
 INTEGRITY_OK=1
 if ! AFTER="$(snapshot)"; then
-  INTEGRITY_OK=0; CHANGED="(could not take the after-run snapshot)"
+  INTEGRITY_OK=0; AFTER=""
 elif [ "$BEFORE" != "$AFTER" ]; then
   INTEGRITY_OK=0
-  # Names for display only. diff exits 1 when files differ, which is expected here.
-  CHANGED="$( { diff <(printf '%s\n' "$BEFORE") <(printf '%s\n' "$AFTER") || true; } | sed -nE 's/^[<>] [^ ]+  //p' | sort -u | head -20)"
 fi
 if [ "$INTEGRITY_OK" -ne 1 ]; then
-  echo "INTEGRITY FAIL: protected files changed during the run:" | tee -a "$LOG"
-  echo "$CHANGED" | tee -a "$LOG"
-  SAFE="$(echo "$CHANGED" | head -5 | tr -cd 'A-Za-z0-9._/() \n-' | tr '\n' ' ')"
-  report "WARNING: job-hunt-agent run changed protected files, so its results should not be trusted. Review with git diff before using anything. First files: ${SAFE} Log: $LOG"
+  emit "WARNING: job-hunt-agent run changed protected files (or the check could not complete), so its results should not be trusted. Review with git diff and git status before using anything. Log: $LOG"
+  # Names are for display only: computed after the verdict, sanitised, and never allowed to abort.
+  CHANGED="$( { diff <(printf '%s\n' "$BEFORE") <(printf '%s\n' "$AFTER") || true; } | sed -nE 's/^[<>] [^ ]+  //p' | sort -u | sed -n '1,20p' | tr -cd 'A-Za-z0-9._/() \n-')" || CHANGED="(could not list names)"
+  [ -n "$CHANGED" ] && emit "[runner] first affected paths:" && emit "$CHANGED"
   exit 3
 fi
 
 if [ "$RC" -ne 0 ]; then
-  report "FAILED: job-hunt-agent run failed (exit $RC). Log: $LOG"
+  emit "FAILED: job-hunt-agent run failed (exit $RC). Log: $LOG"
   exit "$RC"
 fi
 
@@ -162,5 +193,4 @@ CAFTER="$(company_files)"
 NEWF="$( { comm -13 <(printf '%s\n' "$CBEFORE") <(printf '%s\n' "$CAFTER") || true; } | sed 's/^[0-9a-f]*  //')"
 N_JOBS="$(printf '%s\n' "$NEWF" | grep -c '/jobs/.*\.md$' || true)"
 N_CVS="$(printf '%s\n' "$NEWF" | grep -c '/cv/.*\.docx$' || true)"
-report "OK: job-hunt-agent run finished (mode: ${MODE:-full scan}). New or changed job files: ${N_JOBS}. New or changed CV documents: ${N_CVS}. Review them and Open Actions in state.md before applying. Log: $LOG"
-echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] done" | tee -a "$LOG"
+emit "OK: job-hunt-agent run finished (mode: ${MODE:-full scan}). New or changed job files: ${N_JOBS}. New or changed CV documents: ${N_CVS}. Review them and Open Actions in state.md before applying. Log: $LOG"
