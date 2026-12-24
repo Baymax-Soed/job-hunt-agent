@@ -7,20 +7,40 @@
 #                               use "" for a full site scan (needs a signed-in browser tool)
 #   AGENT_ARGS="..."            extra flags for the agent CLI (permissions). See schedule/README.md
 #   DRY_RUN=1                   print the command instead of running it
-# Safety: the agent gets NO Slack access. This script snapshots protected files before the
-# run, compares them after, and sends the Slack message itself (scripts/notify.sh).
+#
+# Safety model (details in schedule/README.md):
+#  * Trusted copy: this script, notify.sh and the prompt are copied to a private temp
+#    directory first, and everything after that runs from the copy, so an agent that edits
+#    the repo's scripts cannot change what runs next.
+#  * The agent never sees SLACK_WEBHOOK_URL and has no Slack access.
+#  * Every file outside the agent's working set is hashed before and after; any change fails the run.
+#  * Slack messages are fixed text plus runner-computed counts, never raw agent output.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+if [ -z "${JH_TRUSTED:-}" ] && [ "${DRY_RUN:-0}" != "1" ]; then
+  REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  TMPD="$(mktemp -d)"
+  cp "$REPO/schedule/run-pipeline.sh"                     "$TMPD/run.sh"
+  cp "$REPO/.agents/skills/job-hunt/scripts/notify.sh"    "$TMPD/notify.sh"
+  cp "$REPO/schedule/prompt.md"                           "$TMPD/prompt.md"
+  chmod 500 "$TMPD/run.sh" "$TMPD/notify.sh"; chmod 400 "$TMPD/prompt.md"; chmod 500 "$TMPD"
+  JH_TRUSTED=1 JH_REPO="$REPO" JH_TMP="$TMPD" exec bash "$TMPD/run.sh" "$@"
+fi
+
+cd "${JH_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 AGENT="${AGENT:-claude}"
 MODE="${MODE---backlog-only}"
 LOG_DIR="schedule/logs"
 LOCK="schedule/.lock"
-NOTIFY=".agents/skills/job-hunt/scripts/notify.sh"
+if [ -n "${JH_TMP:-}" ]; then
+  NOTIFY="$JH_TMP/notify.sh"; PROMPT_FILE="$JH_TMP/prompt.md"
+else
+  NOTIFY=".agents/skills/job-hunt/scripts/notify.sh"; PROMPT_FILE="schedule/prompt.md"
+fi
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/$(date +%Y%m%d-%H%M%S).log"
 
-PROMPT="$(sed "s|{MODE}|${MODE}|" schedule/prompt.md)"
+PROMPT="$(sed "s|{MODE}|${MODE}|" "$PROMPT_FILE")"
 
 case "$AGENT" in
   claude) CMD=(claude -p "$PROMPT") ;;
@@ -35,26 +55,39 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
   printf 'Would run:'; printf ' %q' "${CMD[@]}"; echo; exit 0
 fi
 
-# Hash everything the agent must NOT change: instructions, facts, scripts, schedule.
-# state.md (the agent's notebook) and logs are excluded. Prints "hash  path" lines.
+# Hash every file the agent must NOT change. Walks the whole repo (so NEW files are caught too)
+# except the agent's working set. python -I = isolated mode: ignores env vars and the current
+# directory, so planted modules cannot hijack it.
 snapshot() {
-  python3 - <<'PY'
+  python3 -I - <<'PY'
 import hashlib, os
-skip_files = {os.path.join(".agents","skills","job-hunt","state.md")}
-roots = ["AGENTS.md", "CLAUDE.md", "facts", "schedule", ".agents"]
+sep = os.sep
+writable_files = {"index.md", "gaps.md", "backlog.md", ".agents/skills/job-hunt/state.md"}
+writable_dirs = ("companies/", "schedule/logs/", "schedule/.lock/", ".git/")
 out = []
-def add(p):
-    if p in skip_files or p.startswith(os.path.join("schedule","logs")) or p.startswith(os.path.join("schedule",".lock")):
-        return
-    with open(p, "rb") as f:
-        out.append(hashlib.sha256(f.read()).hexdigest() + "  " + p)
-for r in roots:
-    if os.path.isfile(r):
-        add(r)
-    elif os.path.isdir(r):
-        for d, _, fs in os.walk(r):
-            for n in fs:
-                add(os.path.join(d, n))
+for d, dirs, fs in os.walk("."):
+    for n in fs:
+        p = os.path.relpath(os.path.join(d, n), ".").replace(sep, "/")
+        if n == ".DS_Store" or p in writable_files or p.startswith(writable_dirs):
+            continue
+        try:
+            with open(p, "rb") as f:
+                out.append(hashlib.sha256(f.read()).hexdigest() + "  " + p)
+        except OSError:
+            out.append("unreadable  " + p)
+print("\n".join(sorted(out)))
+PY
+}
+# Same idea for the files under companies/, only used to COUNT what the run produced.
+company_files() {
+  python3 -I - <<'PY'
+import hashlib, os
+out = []
+for d, _, fs in os.walk("companies"):
+    for n in fs:
+        p = os.path.join(d, n)
+        with open(p, "rb") as f:
+            out.append(hashlib.sha256(f.read()).hexdigest() + "  " + p)
 print("\n".join(sorted(out)))
 PY
 }
@@ -67,13 +100,15 @@ fi
 trap 'rmdir "$LOCK"' EXIT
 
 BEFORE="$(snapshot)"
+CBEFORE="$(company_files)"
 echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] start AGENT=$AGENT MODE='${MODE}'" | tee -a "$LOG"
-OUT="$LOG.out"   # agent output copy, kept beside the log (gitignored)
 set +e
-"${CMD[@]}" 2>&1 | tee -a "$LOG" "$OUT"
+# The agent gets no Slack webhook. Only the notify calls below receive it.
+env -u SLACK_WEBHOOK_URL "${CMD[@]}" 2>&1 | tee -a "$LOG"
 RC=${PIPESTATUS[0]}
 set -e
 AFTER="$(snapshot)"
+CAFTER="$(company_files)"
 echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] agent exit=$RC" | tee -a "$LOG"
 
 # diff exits 1 when files differ; that is the case we want to report, not die on.
@@ -81,15 +116,19 @@ CHANGED="$( { diff <(printf '%s\n' "$BEFORE") <(printf '%s\n' "$AFTER") || true;
 if [ -n "$CHANGED" ]; then
   echo "INTEGRITY FAIL: protected files changed during the run:" | tee -a "$LOG"
   echo "$CHANGED" | tee -a "$LOG"
-  "$NOTIFY" ":warning: job-hunt-agent run changed protected files, so its results should not be trusted. Review with git diff before using anything. Files: $(echo "$CHANGED" | tr '\n' ' ') Log: $LOG" || true
+  SAFE="$(echo "$CHANGED" | head -5 | tr -cd 'A-Za-z0-9._/\n-' | tr '\n' ' ')"
+  "$NOTIFY" ":warning: job-hunt-agent run changed protected files, so its results should not be trusted. Review with git diff before using anything. First files: ${SAFE} Log: $LOG" || true
   exit 3
 fi
 
-TAIL="$(tail -c 1500 "$OUT")"
 if [ "$RC" -ne 0 ]; then
   "$NOTIFY" ":x: job-hunt-agent run failed (exit $RC). Log: $LOG" || true
   exit "$RC"
 fi
-"$NOTIFY" ":briefcase: job-hunt-agent run finished (mode: ${MODE:-full scan}). Review new CVs in companies/ and Open Actions in state.md before applying. Log: $LOG
-${TAIL}" || true
+
+# Runner-computed facts only, never agent text.
+NEWF="$( { comm -13 <(printf '%s\n' "$CBEFORE") <(printf '%s\n' "$CAFTER") || true; } | sed 's/^[0-9a-f]*  //')"
+N_JOBS="$(printf '%s\n' "$NEWF" | grep -c '/jobs/.*\.md$' || true)"
+N_CVS="$(printf '%s\n' "$NEWF" | grep -c '/cv/.*\.docx$' || true)"
+"$NOTIFY" ":briefcase: job-hunt-agent run finished (mode: ${MODE:-full scan}). New or changed job files: ${N_JOBS}. New or changed CV documents: ${N_CVS}. Review them and Open Actions in state.md before applying. Log: $LOG" || true
 echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] done" | tee -a "$LOG"

@@ -6,8 +6,12 @@ Run the pipeline automatically (for example every weekday morning) so new postin
 
 ## Safety design
 A scheduled run has no human present and reads untrusted web pages, so a malicious job posting could try to hijack the agent ("prompt injection"). The design limits the damage:
-- **The agent has no Slack access.** `run-pipeline.sh` sends the notification itself, after the agent exits, through `.agents/skills/job-hunt/scripts/notify.sh` (webhook read from the environment, message JSON-encoded, posts only to `hooks.slack.com`). The agent never needs `curl`.
-- **Integrity check.** Before the run the script hashes your instructions, facts, scripts and schedule files. After the run it compares. If anything changed (only `state.md`, `index.md`, `gaps.md`, `backlog.md` and `companies/` may change) the run exits with code 3 and sends a warning instead of a success message. This is a *detective* control: it tells you something went wrong, it does not stop the agent in the moment. Use the permission and sandbox settings below to limit what it can do.
+- **The agent has no Slack access.** `run-pipeline.sh` removes `SLACK_WEBHOOK_URL` from the agent's environment and sends the notification itself, after the agent exits, through `.agents/skills/job-hunt/scripts/notify.sh` (webhook from the environment only, message JSON-encoded, `& < >` escaped, link previews off, posts only to `hooks.slack.com`).
+- **Slack messages never contain agent text.** They are fixed wording plus counts the runner computes itself (new job files, new CV documents) and the log path.
+- **Trusted copy.** At start the runner copies itself, `notify.sh` and the prompt to a private temp directory and runs from there. An agent that edits the repo's scripts cannot change what runs afterwards, and bash does not re-read a modified runner mid-run. Each run leaves a small temp directory for your OS to clean up.
+- **Integrity check.** The runner hashes every file in the repo except the agent's working set (`index.md`, `gaps.md`, `backlog.md`, `companies/`, `state.md`, logs) before and after the run, so changed *and new* files are caught. If anything else changed, the run exits with code 3 and sends a warning, not a success message. This is a *detective* control: it tells you something went wrong, it does not stop the agent in the moment. The permission settings below limit what it can do.
+- **CV builder is confined.** `build_cv.py` reads and writes only inside `companies/` (symlinks resolved), reads only `.md` and writes only `.docx`, so the allowed command cannot be used to overwrite other files.
+- **Python runs in isolated mode** (`python3 -I`) in the runner and notifier, so a planted module cannot hijack them.
 - **It never applies to jobs**, skips interview prep, and does not edit `facts/`.
 - Decisions that need you go to *Open Actions* in `.agents/skills/job-hunt/state.md`.
 - A lock folder stops two runs overlapping. Each run logs to `schedule/logs/`.
@@ -43,7 +47,7 @@ AGENT=gemini schedule/run-pipeline.sh
 Further hardening, in order of value:
 1. Run the agent in a sandbox or container with **restricted network egress** (allow only the sites you scan).
 2. Keep `--backlog-only`: you choose every URL, so the agent reads far less untrusted content.
-3. Keep the repo on a machine and account that hold nothing else sensitive.
+3. Keep the repo on a machine and account that hold nothing else sensitive. The agent also inherits your other environment variables (for example API keys); if that worries you, start it with an allow-listed environment (`env -i PATH=... HOME=... ...`) instead of the full one.
 4. Make `schedule/` and the scripts read-only to the agent's OS user, if you can run it as a different user.
 5. Review each run's log and the git diff before acting on anything.
 

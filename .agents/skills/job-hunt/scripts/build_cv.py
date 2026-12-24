@@ -409,11 +409,23 @@ def main():
                     help="human = colour/visual (default), ats = black/plain (submission)")
     args = ap.parse_args()
 
-    src = Path(args.input)
-    if not src.exists():
-        sys.exit(f"Error: file not found: {src}")
+    # Safety: this script only reads and writes inside the repo's companies/ folder.
+    # Paths are fully resolved first (symlinks followed), so a link cannot lead outside.
+    root = Path(__file__).resolve().parents[4] / "companies"
 
-    dst = Path(args.output) if args.output else src.with_suffix(".docx")
+    def inside_companies(p: Path) -> Path:
+        r = p.resolve()
+        if root != r and root not in r.parents:
+            sys.exit(f"Error: {p} is outside {root}. build_cv.py only works inside companies/.")
+        return r
+
+    src = inside_companies(Path(args.input))
+    if src.suffix.lower() != ".md" or not src.is_file():
+        sys.exit(f"Error: input must be an existing .md file: {args.input}")
+
+    dst = inside_companies(Path(args.output) if args.output else src.with_suffix(".docx"))
+    if dst.suffix.lower() != ".docx":
+        sys.exit(f"Error: output must end in .docx: {args.output}")
     dst.parent.mkdir(parents=True, exist_ok=True)
 
     md     = src.read_text(encoding="utf-8")
