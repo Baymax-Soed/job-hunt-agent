@@ -31,7 +31,10 @@
       "Edit(.agents/skills/*/SKILL.md)",
       "Write(.agents/skills/*/SKILL.md)",
       "Edit(.agents/skills/job-hunt/scripts/**)",
-      "Write(.agents/skills/job-hunt/scripts/**)"
+      "Write(.agents/skills/job-hunt/scripts/**)",
+      "Edit(.git/**)",
+      "Write(.git/**)",
+      "Bash(git config:*)"
     ]
   }
 }
