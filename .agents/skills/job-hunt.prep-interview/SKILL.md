@@ -97,12 +97,6 @@ Ask human to confirm: "I found {N} new facts to add. Shall I update master.md no
 
 ---
 
-## Step 6 — Notify
-
-Run `job-hunt:notify {company-slug}/{job-id}`.
-
----
-
 ## Memory: Write at End
 
 Update `.agents/skills/job-hunt/state.md`:

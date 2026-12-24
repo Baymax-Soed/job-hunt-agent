@@ -1,7 +1,7 @@
 ---
 name: job-hunt
 version: 1.0
-description: End-to-end job search automation plugin. Scans career sites, tailors CVs, prepares interview answers, and sends notifications. Designed to run as a scheduled loop.
+description: End-to-end job search automation plugin. Scans career sites, tailors CVs, and prepares interview answers. Designed to run as a scheduled loop.
 ---
 
 # job-hunt Plugin
@@ -10,11 +10,10 @@ description: End-to-end job search automation plugin. Scans career sites, tailor
 
 | Workflow | Alias | When to use |
 |---|---|---|
-| `job-hunt:pipeline` | `/pipeline` | Full run: scan → tailor → notify. Entry point for scheduled loop. |
+| `job-hunt:pipeline` | `/pipeline` | Full run: scan → tailor → summary. Entry point for scheduled loop. |
 | `job-hunt:capture-jobs` | `/capture-jobs` | Discover and capture new JDs only. |
 | `job-hunt:tailor-cv {company}/{job-id}` | `/tailor-cv` | Tailor and export CV for a specific job. |
 | `job-hunt:prep-interview {company}/{job-id}` | `/prep-interview` | STAR interview prep for a specific job. |
-| `job-hunt:notify {company}/{job-id}` | `/notify` | Send Slack notification for a cv-ready job. |
 
 ---
 
@@ -43,7 +42,6 @@ This plugin is self-contained. Its full state can be restored from these files:
 | File | Purpose |
 |---|---|
 | `.agents/skills/job-hunt/scripts/build_cv.py` | CV DOCX builder — run via `uv run` |
-| `.agents/skills/job-hunt/scripts/notify.sh` | Safe Slack poster: webhook from env only, JSON-encoded, hooks.slack.com only |
 
 ---
 

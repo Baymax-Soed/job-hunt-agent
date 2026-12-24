@@ -9,21 +9,19 @@
 #   DRY_RUN=1                   print the command instead of running it
 #
 # Safety model (details in schedule/README.md):
-#  * Trusted copy: this script, notify.sh and the prompt are copied to a private temp
+#  * Trusted copy: this script and the prompt are copied to a private temp
 #    directory first, and everything after that runs from the copy, so an agent that edits
 #    the repo's scripts cannot change what runs next.
-#  * The agent never sees SLACK_WEBHOOK_URL and has no Slack access.
 #  * Every file outside the agent's working set is hashed before and after; any change fails the run.
-#  * Slack messages are fixed text plus runner-computed counts, never raw agent output.
+#  * The result is reported as fixed text plus runner-computed counts, never raw agent output.
 set -euo pipefail
 
 if [ -z "${JH_TRUSTED:-}" ] && [ "${DRY_RUN:-0}" != "1" ]; then
   REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   TMPD="$(mktemp -d)"
   cp "$REPO/schedule/run-pipeline.sh"                     "$TMPD/run.sh"
-  cp "$REPO/.agents/skills/job-hunt/scripts/notify.sh"    "$TMPD/notify.sh"
   cp "$REPO/schedule/prompt.md"                           "$TMPD/prompt.md"
-  chmod 500 "$TMPD/run.sh" "$TMPD/notify.sh"; chmod 400 "$TMPD/prompt.md"; chmod 500 "$TMPD"
+  chmod 500 "$TMPD/run.sh"; chmod 400 "$TMPD/prompt.md"; chmod 500 "$TMPD"
   JH_TRUSTED=1 JH_REPO="$REPO" JH_TMP="$TMPD" exec bash "$TMPD/run.sh" "$@"
 fi
 
@@ -32,13 +30,10 @@ AGENT="${AGENT:-claude}"
 MODE="${MODE---backlog-only}"
 LOG_DIR="schedule/logs"
 LOCK="schedule/.lock"
-if [ -n "${JH_TMP:-}" ]; then
-  NOTIFY="$JH_TMP/notify.sh"; PROMPT_FILE="$JH_TMP/prompt.md"
-else
-  NOTIFY=".agents/skills/job-hunt/scripts/notify.sh"; PROMPT_FILE="schedule/prompt.md"
-fi
+if [ -n "${JH_TMP:-}" ]; then PROMPT_FILE="$JH_TMP/prompt.md"; else PROMPT_FILE="schedule/prompt.md"; fi
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/$(date +%Y%m%d-%H%M%S).log"
+report() { echo "$*" | tee -a "$LOG"; }   # one-line result for cron mail / launchd log
 
 PROMPT="$(sed "s|{MODE}|${MODE}|" "$PROMPT_FILE")"
 
@@ -134,8 +129,7 @@ fi
 CBEFORE="$(company_files)"
 echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] start AGENT=$AGENT MODE='${MODE}'" | tee -a "$LOG"
 set +e
-# The agent gets no Slack webhook. Only the notify calls below receive it.
-env -u SLACK_WEBHOOK_URL "${CMD[@]}" 2>&1 | tee -a "$LOG"
+"${CMD[@]}" 2>&1 | tee -a "$LOG"
 RC=${PIPESTATUS[0]}
 set -e
 echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] agent exit=$RC" | tee -a "$LOG"
@@ -154,12 +148,12 @@ if [ "$INTEGRITY_OK" -ne 1 ]; then
   echo "INTEGRITY FAIL: protected files changed during the run:" | tee -a "$LOG"
   echo "$CHANGED" | tee -a "$LOG"
   SAFE="$(echo "$CHANGED" | head -5 | tr -cd 'A-Za-z0-9._/() \n-' | tr '\n' ' ')"
-  "$NOTIFY" ":warning: job-hunt-agent run changed protected files, so its results should not be trusted. Review with git diff before using anything. First files: ${SAFE} Log: $LOG" || true
+  report "WARNING: job-hunt-agent run changed protected files, so its results should not be trusted. Review with git diff before using anything. First files: ${SAFE} Log: $LOG"
   exit 3
 fi
 
 if [ "$RC" -ne 0 ]; then
-  "$NOTIFY" ":x: job-hunt-agent run failed (exit $RC). Log: $LOG" || true
+  report "FAILED: job-hunt-agent run failed (exit $RC). Log: $LOG"
   exit "$RC"
 fi
 
@@ -168,5 +162,5 @@ CAFTER="$(company_files)"
 NEWF="$( { comm -13 <(printf '%s\n' "$CBEFORE") <(printf '%s\n' "$CAFTER") || true; } | sed 's/^[0-9a-f]*  //')"
 N_JOBS="$(printf '%s\n' "$NEWF" | grep -c '/jobs/.*\.md$' || true)"
 N_CVS="$(printf '%s\n' "$NEWF" | grep -c '/cv/.*\.docx$' || true)"
-"$NOTIFY" ":briefcase: job-hunt-agent run finished (mode: ${MODE:-full scan}). New or changed job files: ${N_JOBS}. New or changed CV documents: ${N_CVS}. Review them and Open Actions in state.md before applying. Log: $LOG" || true
+report "OK: job-hunt-agent run finished (mode: ${MODE:-full scan}). New or changed job files: ${N_JOBS}. New or changed CV documents: ${N_CVS}. Review them and Open Actions in state.md before applying. Log: $LOG"
 echo "[$(date +%Y-%m-%dT%H:%M:%S%z)] done" | tee -a "$LOG"

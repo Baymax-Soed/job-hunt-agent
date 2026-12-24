@@ -3,7 +3,7 @@
 > This file is the single source of project instructions for any coding agent (Claude Code, Codex, Cursor, Gemini CLI, etc.). Tool-specific files such as `CLAUDE.md` only point here.
 
 ## Purpose
-Automate the end-to-end job search workflow: discover → capture JD → tailor CV → interview prep → notify → apply.
+Automate the end-to-end job search workflow: discover → capture JD → tailor CV → interview prep → apply.
 
 ## Read first, every session
 1. `.agents/skills/job-hunt/state.md` — last scan, open actions
@@ -45,21 +45,20 @@ Each workflow is a plain-markdown file with numbered steps. **To run one, open i
 
 | Workflow | File | When to use |
 |---|---|---|
-| `job-hunt:pipeline` | `.agents/skills/job-hunt.pipeline/SKILL.md` | Full run: scan → tailor → notify. Flags: `--scan-only`, `--backlog-only`, `--cv-only`, `--prep-only` |
+| `job-hunt:pipeline` | `.agents/skills/job-hunt.pipeline/SKILL.md` | Full run: scan → tailor → summary. Flags: `--scan-only`, `--backlog-only`, `--cv-only`, `--prep-only` |
 | `job-hunt:capture-jobs` | `.agents/skills/job-hunt.capture-jobs/SKILL.md` | Discover and capture new JDs (`--backlog` for backlog.md only) |
 | `job-hunt:tailor-cv` | `.agents/skills/job-hunt.tailor-cv/SKILL.md` | Tailor and export a CV for one job: `{company}/{job-id}` |
 | `job-hunt:prep-interview` | `.agents/skills/job-hunt.prep-interview/SKILL.md` | STAR interview prep for one job |
-| `job-hunt:notify` | `.agents/skills/job-hunt.notify/SKILL.md` | Slack notification for a cv-ready job |
 
 Plugin manifest: `.agents/skills/job-hunt/plugin.md`.
 
 ## Scheduled runs
-`schedule/run-pipeline.sh` runs the pipeline headlessly through an agent CLI (claude, codex or gemini) and is meant for cron or launchd. Scheduled runs are unattended: they capture and tailor, but never apply, never ask questions, never edit `facts/` or the scripts, and never touch Slack (the runner sends the notification and checks that protected files are unchanged). The prompt is in `schedule/prompt.md`. Setup and permissions, including Claude Code's native scheduled tasks, are in `schedule/README.md`.
+`schedule/run-pipeline.sh` runs the pipeline headlessly through an agent CLI (claude, codex or gemini) and is meant for cron or launchd. Scheduled runs are unattended: they capture and tailor, but never apply, never ask questions, and never edit `facts/` or the scripts. The runner checks that protected files are unchanged afterwards and reports the result in its log and exit code. The prompt is in `schedule/prompt.md`. Setup and permissions, including Claude Code's native scheduled tasks, are in `schedule/README.md`.
 
 ## Tools the workflows assume
 The workflows describe goals, not specific tools. Use whatever your agent has:
 - **Browsing** (capture-jobs): any browser-automation tool that can open pages, read text and use a signed-in session (a Chrome extension, Playwright, DevTools MCP, etc.).
-- **Shell** to run `uv run` (CV builder) and, for notifications, `.agents/skills/job-hunt/scripts/notify.sh` (never call `curl` directly). Needs `uv` installed.
+- **Shell** to run `uv run` (CV builder). Needs `uv` installed.
 - **File read/write** for the markdown trackers.
 If no browser tool exists, process `backlog.md` by asking the human to paste job text.
 
@@ -78,6 +77,5 @@ If no browser tool exists, process `backlog.md` by asking the human to paste job
 - [ ] Replace the example content in `facts/master.md` with real details
 - [ ] Edit `facts/cv-rules.md` (disclosure, confidentiality, framing, fact-check rules)
 - [ ] Edit `site-index.md`: Target Profile, keywords, sites
-- [ ] Optional: set `SLACK_WEBHOOK_URL` in the shell profile for notifications
 - [ ] Optional: give the agent a browser tool signed in to LinkedIn for site scanning
 - [ ] Delete `companies/example-co/` and the example rows in `index.md` and `gaps.md`

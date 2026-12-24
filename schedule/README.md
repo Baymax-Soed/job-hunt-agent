@@ -1,17 +1,16 @@
 # Scheduling the job-hunt-agent
 
-Run the pipeline automatically (for example every weekday morning) so new postings are captured, CVs are drafted and you get a Slack ping, without opening your agent.
+Run the pipeline automatically (for example every weekday morning) so new postings are captured and CVs are drafted without opening your agent.
 
 `run-pipeline.sh` calls your agent's headless mode with a fixed prompt. It works with any agent that has a one-shot CLI.
 
 ## Safety design
 A scheduled run has no human present and reads untrusted web pages, so a malicious job posting could try to hijack the agent ("prompt injection"). The design limits the damage:
-- **The agent has no Slack access.** `run-pipeline.sh` removes `SLACK_WEBHOOK_URL` from the agent's environment and sends the notification itself, after the agent exits, through `.agents/skills/job-hunt/scripts/notify.sh` (webhook from the environment only, message JSON-encoded, `& < >` escaped, link previews off, posts only to `hooks.slack.com`).
-- **Slack messages never contain agent text.** They are fixed wording plus counts the runner computes itself (new job files, new CV documents) and the log path.
-- **Trusted copy.** At start the runner copies itself, `notify.sh` and the prompt to a private temp directory and runs from there. An agent that edits the repo's scripts cannot change what runs afterwards, and bash does not re-read a modified runner mid-run. Each run leaves a small temp directory for your OS to clean up.
+- **You find out by exit code and log.** Exit 0 = finished cleanly; 1 = another run was in progress; 3 = protected files changed (do not trust the results); 4 = the integrity baseline could not be taken; any other number = the agent failed. The runner prints a one-line result and writes everything to `schedule/logs/`. Cron can mail you the output (`MAILTO=`), and launchd keeps the log file named in the plist.
+- **Trusted copy.** At start the runner copies itself and the prompt to a private temp directory and runs from there. An agent that edits the repo's scripts cannot change what runs afterwards, and bash does not re-read a modified runner mid-run. Each run leaves a small temp directory for your OS to clean up.
 - **Integrity check.** The runner hashes every file in the repo except the agent's working set (`index.md`, `gaps.md`, `backlog.md`, `companies/`, `state.md`, logs) before and after the run. It also records every symlink (never following it, and checking before the exclusions, so a working-set path swapped for a link is caught), marks unreadable files, and hashes the parts of `.git` that can run code (`config`, `hooks/`, `info/`). *Any* difference, or any failure to take the snapshot, ends the run with exit code 3 and a warning instead of a success message. The check runs before anything else that could fail. This is a *detective* control: it tells you something went wrong, it does not stop the agent in the moment. The permission settings below limit what it can do.
 - **CV builder is confined.** `build_cv.py` reads and writes only inside `companies/` (symlinks resolved), reads only `.md` and writes only `.docx`, so the allowed command cannot be used to overwrite other files.
-- **Python runs in isolated mode** (`python3 -I`) in the runner and notifier, so a planted module cannot hijack them.
+- **Python runs in isolated mode** (`python3 -I`) in the runner, so a planted module cannot hijack it.
 - **It never applies to jobs**, skips interview prep, and does not edit `facts/`.
 - Decisions that need you go to *Open Actions* in `.agents/skills/job-hunt/state.md`.
 - A lock folder stops two runs overlapping. Each run logs to `schedule/logs/`.
@@ -31,7 +30,7 @@ What the agent legitimately needs:
 - run the CV builder: `uv run .agents/skills/job-hunt/scripts/build_cv.py ...`
 - browse, for a full scan only
 
-What it must **not** get: `curl`, general `uv`, general shell, or your Slack webhook. Do not use wildcard grants such as `Bash(uv:*)` or `Bash(curl:*)`, and avoid "skip all permissions" modes.
+What it must **not** get: `curl`, general `uv`, or general shell. Do not use wildcard grants such as `Bash(uv:*)` or `Bash(curl:*)`, and avoid "skip all permissions" modes.
 
 Examples (verify against your CLI version):
 ```bash
@@ -56,7 +55,7 @@ Further hardening, in order of value:
 ```cron
 0 8 * * 1-5  cd /full/path/to/job-hunt-agent && AGENT=claude AGENT_ARGS='...' schedule/run-pipeline.sh >> schedule/logs/cron.log 2>&1
 ```
-Cron has a minimal PATH. If it cannot find `claude`, `uv` or `curl`, add a `PATH=...` line at the top of the crontab, and put `SLACK_WEBHOOK_URL=...` there too.
+Cron has a minimal PATH. If it cannot find `claude` or `uv`, add a `PATH=...` line at the top of the crontab.
 
 **macOS (launchd)**: save as `~/Library/LaunchAgents/job-hunt-agent.plist`, then `launchctl load` it:
 ```xml
@@ -90,19 +89,19 @@ Claude Code can schedule the run itself, with no cron or shell script. The promp
 **Set up a cloud scheduled task**
 1. Push this repo to a **private** GitHub repo. It will hold your facts and CVs, so never make it public.
 2. In Claude Code, type `/schedule`, paste the prompt from `schedule/prompt.md` with `{MODE}` set to `--backlog-only`, pick the repo, and choose a time (for example weekdays 08:00).
-3. Do **not** put `SLACK_WEBHOOK_URL` in the task's environment: a cloud task has no runner script to keep the agent away from it. Rely on the task's own run notifications and review the output yourself. Make sure `uv` is available so CVs can be built; if it is not, the task can still capture jobs and draft the CV markdown.
+3. Make sure `uv` is available so CVs can be built; if it is not, the task can still capture jobs and draft the CV markdown. Review the task's output yourself before acting on it.
 4. Run it once manually and read the result before trusting the schedule.
 
 **Things to confirm in Claude Code, since this changes between releases**
 - Where a cloud run's output lands (commits, a branch or a pull request) and whether you must merge it back into your local folder.
-- Whether the cloud environment can run `uv`, reach `curl`/Slack, and use a browser. Assume it **cannot** use your signed-in LinkedIn session, so use `--backlog-only`.
+- Whether the cloud environment can run `uv` and use a browser. Assume it **cannot** use your signed-in LinkedIn session, so use `--backlog-only`.
 - What the task is allowed to do without asking. Keep it limited to reading and writing files in the repo.
 You can ask Claude Code directly: "Set up a scheduled task for this repo using schedule/prompt.md, weekdays at 08:00, backlog only."
 
 **Which to choose**
 - Want it hands-off and your laptop is often closed: cloud scheduled task, `--backlog-only`.
 - Want local files, local `uv` and your own browser: use the shell script with cron or launchd on your own machine (sections 1-3 above).
-- Same rules either way: scheduled runs never apply, never ask questions, never edit `facts/`. Only the shell script has the integrity check and keeps Slack away from the agent.
+- Same rules either way: scheduled runs never apply, never ask questions, never edit `facts/`. Only the shell script has the integrity check.
 
 ## 4. Review what it did
 - Read the newest file in `schedule/logs/`.
