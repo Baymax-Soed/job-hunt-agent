@@ -5,10 +5,11 @@ Run the pipeline automatically (for example every weekday morning) so new postin
 `run-pipeline.sh` calls your agent's headless mode with a fixed prompt. It works with any agent that has a one-shot CLI.
 
 ## Safety design
-A scheduled run has no human present, so it is deliberately limited:
-- It never applies to jobs and never messages anyone except the `job-hunt:notify` Slack post to you.
-- It skips interview prep (which needs your answers) and does not edit `facts/`.
-- Anything needing a decision is written to *Open Actions* in `.agents/skills/job-hunt/state.md` for you to read next time.
+A scheduled run has no human present and reads untrusted web pages, so a malicious job posting could try to hijack the agent ("prompt injection"). The design limits the damage:
+- **The agent has no Slack access.** `run-pipeline.sh` sends the notification itself, after the agent exits, through `.agents/skills/job-hunt/scripts/notify.sh` (webhook read from the environment, message JSON-encoded, posts only to `hooks.slack.com`). The agent never needs `curl`.
+- **Integrity check.** Before the run the script hashes your instructions, facts, scripts and schedule files. After the run it compares. If anything changed (only `state.md`, `index.md`, `gaps.md`, `backlog.md` and `companies/` may change) the run exits with code 3 and sends a warning instead of a success message. This is a *detective* control: it tells you something went wrong, it does not stop the agent in the moment. Use the permission and sandbox settings below to limit what it can do.
+- **It never applies to jobs**, skips interview prep, and does not edit `facts/`.
+- Decisions that need you go to *Open Actions* in `.agents/skills/job-hunt/state.md`.
 - A lock folder stops two runs overlapping. Each run logs to `schedule/logs/`.
 
 ## 1. Test it first
@@ -19,16 +20,32 @@ schedule/run-pipeline.sh                     # real run, backlog only (default)
 Start with the default `MODE=--backlog-only`, which only processes URLs you pasted into `backlog.md`. A full site scan (`MODE=""`) needs a browser tool that is signed in to LinkedIn and available without you at the keyboard, which many setups cannot provide. Try it interactively first.
 
 ## 2. Give the agent just enough permission
-Headless runs cannot ask for approval, so a run stalls unless the agent is pre-approved for the few things it needs: read and write files in this folder, `uv run` (CV builder) and `curl` (Slack). Pass the flags through `AGENT_ARGS`. Check your version's CLI help; flag names change between releases. Examples:
+Headless runs cannot ask for approval, so pre-approve only what the pipeline needs. Pass flags through `AGENT_ARGS`. **Check your version's CLI help; flag names and rule syntax change between releases.**
+
+What the agent legitimately needs:
+- read and write files in this folder (narrowed below)
+- run the CV builder: `uv run .agents/skills/job-hunt/scripts/build_cv.py ...`
+- browse, for a full scan only
+
+What it must **not** get: `curl`, general `uv`, general shell, or your Slack webhook. Do not use wildcard grants such as `Bash(uv:*)` or `Bash(curl:*)`, and avoid "skip all permissions" modes.
+
+Examples (verify against your CLI version):
 ```bash
-# Claude Code
-AGENT=claude AGENT_ARGS='--permission-mode acceptEdits --allowedTools Bash(uv:*) Bash(curl:*)' schedule/run-pipeline.sh
+# Claude Code: use the example settings file (allow-list + deny-list), no quoting problems
+AGENT=claude AGENT_ARGS='--permission-mode acceptEdits --settings schedule/claude-settings.example.json' schedule/run-pipeline.sh
 # Codex
 AGENT=codex  AGENT_ARGS='--sandbox workspace-write' schedule/run-pipeline.sh
 # Gemini CLI
 AGENT=gemini schedule/run-pipeline.sh
 ```
-Avoid "skip all permissions" modes. This project holds personal data and the agent reads web pages.
+`schedule/claude-settings.example.json` allows edits only to `index.md`, `gaps.md`, `backlog.md`, `companies/` and `state.md`, allows only the CV builder command in the shell, and denies `curl`, `wget`, `rm`, and edits to `facts/`, `schedule/`, the scripts, `AGENTS.md` and the agent and skill definitions. Other agents have similar settings files; copy the same allow/deny idea. Remember `AGENT_ARGS` is split on spaces, so put rules in a settings file rather than on the command line.
+
+Further hardening, in order of value:
+1. Run the agent in a sandbox or container with **restricted network egress** (allow only the sites you scan).
+2. Keep `--backlog-only`: you choose every URL, so the agent reads far less untrusted content.
+3. Keep the repo on a machine and account that hold nothing else sensitive.
+4. Make `schedule/` and the scripts read-only to the agent's OS user, if you can run it as a different user.
+5. Review each run's log and the git diff before acting on anything.
 
 ## 3. Schedule it
 **macOS or Linux (cron)**: run `crontab -e` and add (weekdays 08:00):
@@ -69,7 +86,7 @@ Claude Code can schedule the run itself, with no cron or shell script. The promp
 **Set up a cloud scheduled task**
 1. Push this repo to a **private** GitHub repo. It will hold your facts and CVs, so never make it public.
 2. In Claude Code, type `/schedule`, paste the prompt from `schedule/prompt.md` with `{MODE}` set to `--backlog-only`, pick the repo, and choose a time (for example weekdays 08:00).
-3. In the task's environment settings, add `SLACK_WEBHOOK_URL` if you want the notification, and make sure `uv` is available so CVs can be built. If it is not, the task can still capture jobs and draft the CV markdown.
+3. Do **not** put `SLACK_WEBHOOK_URL` in the task's environment: a cloud task has no runner script to keep the agent away from it. Rely on the task's own run notifications and review the output yourself. Make sure `uv` is available so CVs can be built; if it is not, the task can still capture jobs and draft the CV markdown.
 4. Run it once manually and read the result before trusting the schedule.
 
 **Things to confirm in Claude Code, since this changes between releases**
@@ -81,7 +98,7 @@ You can ask Claude Code directly: "Set up a scheduled task for this repo using s
 **Which to choose**
 - Want it hands-off and your laptop is often closed: cloud scheduled task, `--backlog-only`.
 - Want local files, local `uv` and your own browser: use the shell script with cron or launchd on your own machine (sections 1-3 above).
-- Same safety rules either way: scheduled runs never apply, never ask questions, never edit `facts/`.
+- Same rules either way: scheduled runs never apply, never ask questions, never edit `facts/`. Only the shell script has the integrity check and keeps Slack away from the agent.
 
 ## 4. Review what it did
 - Read the newest file in `schedule/logs/`.

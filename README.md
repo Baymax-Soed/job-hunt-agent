@@ -45,7 +45,7 @@ Ask your agent to run a workflow by name. In Claude Code you can also type it as
 Typical day: paste a few job URLs into `backlog.md`, run the pipeline with `--backlog-only`, review the Word files in `companies/<company>/cv/`, apply, then change `stage:` to `applied` in the job's file.
 
 ## Run it on a schedule
-`schedule/run-pipeline.sh` runs the pipeline unattended through your agent's headless mode. Scheduled runs only capture, draft CVs and notify; they never apply, never ask questions and never edit your facts. Start with `DRY_RUN=1 schedule/run-pipeline.sh`, then follow `schedule/README.md`: either cron/launchd with the script, or Claude Code's native `/schedule` (cloud, needs a private GitHub repo) and `/loop` (local, while a session is open).
+`schedule/run-pipeline.sh` runs the pipeline unattended through your agent's headless mode. Scheduled runs only capture and draft CVs; they never apply, never ask questions, never edit your facts or scripts, and cannot touch Slack (the runner sends the notification and flags any change to protected files). Start with `DRY_RUN=1 schedule/run-pipeline.sh`, then follow `schedule/README.md`: either cron/launchd with the script, or Claude Code's native `/schedule` (cloud, needs a private GitHub repo) and `/loop` (local, while a session is open).
 
 ## What a CV run does
 1. Classifies the employer (vendor, customer or consultancy) and words your achievements for that side.

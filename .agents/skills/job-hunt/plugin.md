@@ -43,6 +43,7 @@ This plugin is self-contained. Its full state can be restored from these files:
 | File | Purpose |
 |---|---|
 | `.agents/skills/job-hunt/scripts/build_cv.py` | CV DOCX builder — run via `uv run` |
+| `.agents/skills/job-hunt/scripts/notify.sh` | Safe Slack poster: webhook from env only, JSON-encoded, hooks.slack.com only |
 
 ---
 

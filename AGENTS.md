@@ -54,12 +54,12 @@ Each workflow is a plain-markdown file with numbered steps. **To run one, open i
 Plugin manifest: `.agents/skills/job-hunt/plugin.md`.
 
 ## Scheduled runs
-`schedule/run-pipeline.sh` runs the pipeline headlessly through an agent CLI (claude, codex or gemini) and is meant for cron or launchd. Scheduled runs are unattended: they capture, tailor and notify, but never apply, never ask questions and never edit `facts/`. The prompt is in `schedule/prompt.md`. Setup and permissions, including Claude Code's native scheduled tasks, are in `schedule/README.md`.
+`schedule/run-pipeline.sh` runs the pipeline headlessly through an agent CLI (claude, codex or gemini) and is meant for cron or launchd. Scheduled runs are unattended: they capture and tailor, but never apply, never ask questions, never edit `facts/` or the scripts, and never touch Slack (the runner sends the notification and checks that protected files are unchanged). The prompt is in `schedule/prompt.md`. Setup and permissions, including Claude Code's native scheduled tasks, are in `schedule/README.md`.
 
 ## Tools the workflows assume
 The workflows describe goals, not specific tools. Use whatever your agent has:
 - **Browsing** (capture-jobs): any browser-automation tool that can open pages, read text and use a signed-in session (a Chrome extension, Playwright, DevTools MCP, etc.).
-- **Shell** to run `uv run` (CV builder) and `curl` (Slack). Needs `uv` installed.
+- **Shell** to run `uv run` (CV builder) and, for notifications, `.agents/skills/job-hunt/scripts/notify.sh` (never call `curl` directly). Needs `uv` installed.
 - **File read/write** for the markdown trackers.
 If no browser tool exists, process `backlog.md` by asking the human to paste job text.
 

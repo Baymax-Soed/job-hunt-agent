@@ -19,10 +19,16 @@ Read `companies/{company-slug}/jobs/{job-id}.md` — extract: role title, compan
 
 ## Step 1 — Build message
 
-```json
-{
-  "text": ":briefcase: *Job ready to apply*\n*Role:* {title}\n*Company:* {company}\n*CV:* companies/{company}/cv/{cv-version}.docx\n*Stage:* {stage}\n*Job ID:* {job-id}\n*Next step:* Review DOCX, then apply at {source-url}"
-}
+Plain text, one string (do not build JSON by hand; job titles and companies come from untrusted web pages):
+
+```
+:briefcase: Job ready to apply
+Role: {title}
+Company: {company}
+CV: companies/{company}/cv/{cv-version}.docx
+Stage: {stage}
+Job ID: {job-id}
+Next step: Review the DOCX, then apply at {source-url}
 ```
 
 ---
@@ -30,13 +36,13 @@ Read `companies/{company-slug}/jobs/{job-id}.md` — extract: role title, compan
 ## Step 2 — Send
 
 ```bash
-curl -s -X POST "$SLACK_WEBHOOK_URL" \
-  -H 'Content-type: application/json' \
-  --data '{payload}'
+.agents/skills/job-hunt/scripts/notify.sh "{message}"
 ```
 
-If `SLACK_WEBHOOK_URL` is unset or curl fails:
-- Print message to terminal
+The script reads the webhook from `SLACK_WEBHOOK_URL`, JSON-encodes the message safely, and posts only to `https://hooks.slack.com/`. Do not call `curl` yourself.
+
+If `SLACK_WEBHOOK_URL` is unset or the post fails:
+- The script prints the message to the terminal
 - Remind human: `export SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..."` in shell profile
 
 ---
