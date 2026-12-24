@@ -1,25 +1,28 @@
 # job-hunt-agent
 
-A job-search agent that works with any coding agent.
+A job-search agent for Claude Code: find postings, save each job description, write a tailored, fact-checked CV for each one, prepare interview answers, and keep a tracker of every job. Every CV claim has to trace back to a facts file you write, so nothing gets invented.
 
-An agent-driven project that runs a job search end to end: find postings, save each job description, write a tailored CV for each one, prepare interview answers, and keep a tracker of every job. Every CV claim has to trace back to a facts file you write, so nothing gets invented.
+> **Use this repo as a template, and keep your copy private.**
+> Click **Use this template → Create a new repository** and choose **Private**. Do **not** fork it: a fork of a public repo is always public, so your facts, CVs and job notes would be exposed. Never commit your real `facts/` or `companies/` content to a public repository.
 
 Everything in this folder is a fictional example (Alex Example, Acme Cloud, Example Co). Replace it with your own details.
 
 ## Works with
-Any agent that reads `AGENTS.md`: Claude Code, Codex, Cursor, Gemini CLI, and others.
-- `AGENTS.md` holds all project instructions.
-- `CLAUDE.md` is a one-line pointer to it, for Claude Code.
+Built for **Claude Code**: the skills, the agent definition and the scheduling guide assume it. It is written to be as agent-agnostic as possible, though:
+- `AGENTS.md` holds all project instructions, so other agents (Codex, Cursor, Gemini CLI, and others) can follow it. That path is less tested.
+- `CLAUDE.md` is a one-line pointer to `AGENTS.md`.
 - The agent definition and workflows are plain markdown in `.agents/`. Claude Code finds them through the `.claude/agents` and `.claude/skills` links; other agents are told in `AGENTS.md` to open the file and follow it.
+
+Contributions that make it work better with other agents are welcome.
 
 ## What's inside
 - **An agent definition** (`.agents/agents/job-hunt-agent.md`): role, guardrails and start-up routine. It will not apply to jobs or message anyone on your behalf.
 - **Four workflows** (`.agents/skills/`): pipeline, capture-jobs, tailor-cv, prep-interview.
-- **A schedule** (`schedule/`): run the pipeline automatically with cron or launchd.
+- **Scheduling guidance** (`schedule/`): how to run the pipeline automatically with Claude Code's built-in scheduled tasks.
 - **Your facts** (`facts/`): the only source the CV writer may use, plus your own rules.
 
 ## What you need
-- A coding agent of your choice
+- [Claude Code](https://claude.com/claude-code) (primary target), or another coding agent that reads `AGENTS.md`
 - [uv](https://docs.astral.sh/uv/) to build the Word documents: `brew install uv`
 - Optional: a browser tool for your agent (to scan job sites while signed in)
 
@@ -44,7 +47,7 @@ Ask your agent to run a workflow by name. In Claude Code you can also type it as
 Typical day: paste a few job URLs into `backlog.md`, run the pipeline with `--backlog-only`, review the Word files in `companies/<company>/cv/`, apply, then change `stage:` to `applied` in the job's file.
 
 ## Run it on a schedule
-`schedule/run-pipeline.sh` runs the pipeline unattended through your agent's headless mode. Scheduled runs only capture and draft CVs; they never apply, never ask questions and never edit your facts or scripts. The runner flags any change to protected files in its log and exit code. Start with `DRY_RUN=1 schedule/run-pipeline.sh`, then follow `schedule/README.md`: either cron/launchd with the script, or Claude Code's native `/schedule` (cloud, needs a private GitHub repo) and `/loop` (local, while a session is open).
+See `schedule/README.md` for Claude Code's built-in scheduled tasks (cloud `/schedule` and session `/loop`) and the prompt to use. Start with `--backlog-only`, and review the output before you act on it. Scheduled runs only capture and draft CVs; they never apply and never edit your facts.
 
 ## What a CV run does
 1. Classifies the employer (vendor, customer or consultancy) and words your achievements for that side.
@@ -55,11 +58,14 @@ Typical day: paste a few job URLs into `backlog.md`, run the pipeline with `--ba
 ## Where things live
 See the folder map in `AGENTS.md`. The workflows and CV builder are in `.agents/skills/`; the walkthrough example is `companies/example-co/`.
 
+## Contributing
+Contributions are welcome, especially better support for agents other than Claude Code, more job sites, and CV improvements. See `CONTRIBUTING.md`.
+
 ## License
 MIT, see `LICENSE`.
 
 ## Tips
 - When the agent gets a CV wrong, tell it, and ask it to add the lesson to `facts/cv-rules.md`. The same mistake then stops recurring.
 - Keep `index.md` current: every workflow reads it first.
-- Your CVs and fact files hold personal data. Keep this project private.
+- Your CVs and fact files hold personal data. Keep your copy of this project in a **private** repository, and never fork this one (forks of a public repo are public).
 - If you zip this folder for someone on Windows, the `.claude/` links may not survive. Recreate them with `ln -s ../.agents/skills .claude/skills` and `ln -s ../.agents/agents .claude/agents` (or copy the folders), or skip it if you don't use Claude Code.

@@ -18,7 +18,7 @@ Args:
 
 ## Scheduled / non-interactive runs
 
-If no human is present (for example started by `schedule/run-pipeline.sh`), then:
+If no human is present (for example a Claude Code scheduled task; see `schedule/README.md`), then:
 - **Never ask questions.** Skip Step 3 (interview prep); note "prep skipped (unattended)" in the summary.
 - **Never apply and never send any message.** Do not run `curl`.
 - **Do not edit `facts/`.** Record anything that needs a decision under Open Actions in `state.md`.

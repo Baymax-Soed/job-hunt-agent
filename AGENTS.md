@@ -1,6 +1,6 @@
 # job-hunt-agent — Agent Instructions
 
-> This file is the single source of project instructions for any coding agent (Claude Code, Codex, Cursor, Gemini CLI, etc.). Tool-specific files such as `CLAUDE.md` only point here.
+> Project instructions for coding agents. The primary target is **Claude Code**; the files are written to be as agent-agnostic as possible so other agents (Codex, Cursor, Gemini CLI, etc.) can follow them too. Tool-specific files such as `CLAUDE.md` only point here. Improvements to other-agent support are welcome (see `CONTRIBUTING.md`).
 
 ## Purpose
 Automate the end-to-end job search workflow: discover → capture JD → tailor CV → interview prep → apply.
@@ -32,7 +32,7 @@ Automate the end-to-end job search workflow: discover → capture JD → tailor 
   .agents/agents/        ← the agent definition (job-hunt-agent.md)
   .agents/skills/        ← the job-hunt workflows and scripts (tool-neutral)
   .claude/agents, .claude/skills  ← symlinks to the above, so Claude Code auto-discovers them
-  schedule/              ← run the pipeline on a schedule (cron / launchd), see schedule/README.md
+  schedule/              ← Claude Code scheduling guide and the scheduled-run prompt (schedule/README.md)
 ```
 
 `companies/example-co/` and the example rows in `index.md` / `gaps.md` are fictional. Delete them once real data exists.
@@ -53,7 +53,7 @@ Each workflow is a plain-markdown file with numbered steps. **To run one, open i
 Plugin manifest: `.agents/skills/job-hunt/plugin.md`.
 
 ## Scheduled runs
-`schedule/run-pipeline.sh` runs the pipeline headlessly through an agent CLI (claude, codex or gemini) and is meant for cron or launchd. Scheduled runs are unattended: they capture and tailor, but never apply, never ask questions, and never edit `facts/` or the scripts. The runner checks that protected files are unchanged afterwards and reports the result in its log and exit code. The prompt is in `schedule/prompt.md`. Setup and permissions, including Claude Code's native scheduled tasks, are in `schedule/README.md`.
+Unattended runs (for example Claude Code scheduled tasks; see `schedule/README.md`) use the prompt in `schedule/prompt.md`. They capture and tailor, but never apply, never ask questions, and never edit `facts/` or any file under `.agents/`.
 
 ## Tools the workflows assume
 The workflows describe goals, not specific tools. Use whatever your agent has:
